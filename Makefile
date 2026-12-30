@@ -62,10 +62,34 @@ create_environment:
 #################################################################################
 
 
-## Make dataset
+## Make dataset (clean transactions and cancellations)
 .PHONY: data
 data: requirements
-	$(PYTHON_INTERPRETER) clients_segmentation/dataset.py
+	uv run python -m clients_segmentation.dataset
+
+## Build rolling-cutoff customer features
+.PHONY: features
+features:
+	uv run python -m clients_segmentation.features
+
+## Train segmentation (KMeans, GMM) and churn models (LR, RF, GBT)
+.PHONY: train
+train:
+	uv run python -m clients_segmentation.modeling.train
+
+## Run inference with best saved models
+.PHONY: predict
+predict:
+	uv run python -m clients_segmentation.modeling.predict
+
+## Generate evaluation figures
+.PHONY: plots
+plots:
+	uv run python -m clients_segmentation.plots
+
+## Run full end-to-end pipeline
+.PHONY: pipeline
+pipeline: data features train plots
 
 
 #################################################################################

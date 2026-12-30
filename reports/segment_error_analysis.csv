@@ -1,0 +1,4 @@
+kmeans_cluster,n_customers,avg_recency_days,avg_frequency,avg_monetary,avg_cancellation_rate,total_revenue,actual_churn_rate,avg_pred_churn_prob,expected_revenue_at_risk,tp,fp,tn,fn
+0.0,1311,46.2921,9.2273,4895.5006,0.12,6418001.31,0.209,0.3621,1303114.0808,153,222,815,121
+1.0,2227,193.1221,1.6659,428.0708,0.0024,953313.57,0.6498,0.807,738678.8271,1441,768,12,6
+2.0,768,166.9453,2.5352,1018.6579,0.3892,782329.24,0.5221,0.7222,541582.4038,395,327,40,6

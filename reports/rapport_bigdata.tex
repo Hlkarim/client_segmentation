@@ -1,0 +1,420 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{microtype}
+\usepackage{parskip}
+
+\renewcommand{\contentsname}{Table des matières}
+\renewcommand{\abstractname}{Résumé}
+\renewcommand{\figurename}{Figure}
+\renewcommand{\tablename}{Tableau}
+\renewcommand{\refname}{Références}
+
+\definecolor{accent}{RGB}{32, 74, 115}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=accent,
+  citecolor=accent,
+  urlcolor=accent,
+  pdftitle={Segmentation client et prediction de churn avec PySpark MLlib},
+  pdfauthor={Abdelkarim Haddad}
+}
+
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parskip}{6pt}
+\setlength{\parindent}{0pt}
+\emergencystretch=3em
+
+\title{
+  \vspace{-1.6cm}
+  {\large Master 2 Big Data \quad | \quad Algorithmes pour le Big Data}\\[0.4em]
+  \textbf{\LARGE Segmentation client et prédiction de churn à 90 jours sur Online Retail II avec PySpark et Spark MLlib}
+}
+\author{Abdelkarim Haddad\\
+\small Dépôt Git : \url{https://github.com/Hlkarim/client_segmentation}}
+\date{Décembre 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+\vspace{-0.6cm}
+
+\begin{abstract}
+Ce rapport présente la conception et l'évaluation d'un pipeline complet d'apprentissage automatique développé intégralement avec PySpark et Spark MLlib sur le jeu de données transactionnel \emph{Online Retail II} (1\,067\,371 lignes brutes, 776\,830 achats valides et 17\,592 annulations nettoyées sur deux ans). Pour répondre conjointement aux besoins de compréhension client et de ciblage opérationnel, nous adoptons une architecture en deux étapes construite sur des fenêtres temporelles glissantes sans fuite de données : une segmentation non supervisée (\texttt{KMeans} et \texttt{GaussianMixture}, comparés à une baseline par quantiles RFM) suivie d'une tâche principale de classification binaire visant à prédire le churn à 90 jours (\texttt{LogisticRegression}, \texttt{RandomForestClassifier} et \texttt{GBTClassifier}, réglés par validation croisée et comparés à deux baselines). Sur le jeu de test futur hors-échantillon (date de coupure au 10 septembre 2011, 4\,306 clients), \texttt{KMeans} ($k=3$) obtient une silhouette de 0,4539 contre 0,1207 pour la baseline RFM et isole un segment distinct à fort taux d'annulation (38,9\,\%). En prédiction de churn, \texttt{RandomForestClassifier} atteint la meilleure aire sous la courbe ROC (0,7713, PR-AUC de 0,7270) en 26,4 secondes, devant \texttt{GBTClassifier} (0,7676 en 68,9 secondes) et \texttt{LogisticRegression} (0,7636 en 23,3 secondes). L'étude d'ablation montre que l'ajout direct des variables de clusters n'améliore pas l'AUC des modèles supervisés, mais que la segmentation reste utile pour prioriser le chiffre d'affaires à risque (1,30\,M\pounds{} concentrés dans le segment VIP). Enfin, l'analyse de calibration met en évidence un décalage saisonnier marqué entre l'entraînement hors quatrième trimestre (64,3\,\% de churn) et le test de fin d'année (49,3\,\%); un ajustement sans fuite du seuil au taux a priori d'entraînement (0,6432) fait passer l'accuracy de 66,33\,\% à 69,88\,\% tout en supprimant 340 faux positifs.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Contexte, problématique et objectifs}
+
+Dans le commerce en ligne non contractuel, la perte d'un client ne se manifeste par aucune résiliation explicite : un acheteur cesse simplement de commander. Identifier tôt les comptes à risque permet d'orienter les campagnes de rétention vers les clients dont la valeur économique justifie un coût d'action, plutôt que d'envoyer des remises indifférenciées à l'ensemble de la base.
+
+Ce projet applique les principes du calcul distribué avec Apache Spark et Spark MLlib \cite{meng2016mllib} au jeu public \emph{Online Retail II}, qui regroupe deux années de transactions réelles d'un grossiste britannique en articles cadeaux \cite{chen2012data,chen2019dataset}. Une simple segmentation non supervisée produit des groupes descriptifs, mais elle ne fournit ni probabilité individuelle de départ ni critère d'évaluation supervisé tel que la courbe ROC. À l'inverse, un classifieur de churn seul donne un score de risque sans structure métier pour différencier les profils d'achat. Nous retenons donc une approche mixte en deux étapes :
+
+\begin{enumerate}
+  \item \textbf{Étape 1 (analyse complémentaire, clustering) :} regrouper les clients selon leur comportement historique à partir du cadre \textbf{RFM} (\emph{Récence}, nombre de jours depuis le dernier achat; \emph{Fréquence}, nombre de commandes; \emph{Montant}, dépense cumulée), étendu aux annulations, en comparant \texttt{KMeans} et \texttt{GaussianMixture} à une baseline par règles RFM sur quantiles.
+  \item \textbf{Étape 2 (tâche principale, classification binaire) :} prédire si un client actif au cours des 365 derniers jours ne réalisera aucun achat dans les 90 jours suivant une date de coupure $T$ ($\text{churn} = 1$).
+\end{enumerate}
+
+L'indicateur principal de réussite pour la tâche supervisée est l'aire sous la courbe ROC (\textbf{ROC-AUC}), adaptée à l'évaluation d'un score probabiliste indépendamment du seuil de décision et robuste aux variations de prévalence \cite{fawcett2006roc}. Elle est complétée par la PR-AUC, l'accuracy, la précision, le rappel, le F1-score et le temps d'entraînement. Pour la segmentation, l'indicateur principal est le coefficient de silhouette \cite{rousseeuw1987silhouettes}, complété par la stabilité multi-graines et l'interprétabilité métier des segments.
+
+Quatre hypothèses guident l'expérimentation et seront confrontées aux mesures empiriques :
+\begin{itemize}
+  \item \textbf{H1 :} les méthodes de clustering MLlib obtiennent une meilleure séparation géométrique que la segmentation manuelle par quantiles RFM;
+  \item \textbf{H2 :} la prise en compte des annulations (\texttt{cancellation\_rate}, \texttt{returned\_amount}) et du retard relatif au rythme d'achat (\texttt{overdue\_ratio}) enrichit la détection du churn au-delà du trio RFM classique;
+  \item \textbf{H3 :} l'injection des variables de clusters (affectation \texttt{KMeans} et probabilités souples \texttt{GMM}) comme entrées du modèle supervisé améliore l'AUC de prédiction du churn;
+  \item \textbf{H4 :} la saisonnalité du quatrième trimestre (période de Noël) introduit un décalage de prévalence qui pénalise le seuil par défaut 0,50, décalage corrigeable sans fuite par ajustement du seuil au taux a priori d'entraînement.
+\end{itemize}
+
+\section{Données : source, qualité et préparation}
+
+\subsection{Origine, volume et qualité brute}
+
+Le jeu \emph{Online Retail II} (UCI Machine Learning Repository \cite{chen2019dataset}) couvre les transactions enregistrées entre le 1\textsuperscript{er} décembre 2009 et le 9 décembre 2011. Le fichier brut contient \textbf{1\,067\,371 lignes} (94,8\,Mo) et 8 colonnes : numéro de facture (\texttt{Invoice}), code produit (\texttt{StockCode}), libellé (\texttt{Description}), quantité (\texttt{Quantity}), horodatage (\texttt{InvoiceDate}), prix unitaire en livres sterling (\texttt{Price}), identifiant client (\texttt{Customer ID}) et pays (\texttt{Country}). Chaque ligne correspond à un article acheté au sein d'une commande (ligne de facture ou \emph{line item}); plusieurs lignes partagent donc le même numéro \texttt{Invoice} lorsqu'un client commande plusieurs produits simultanément. Le critère volumétrique du projet (au moins un million de lignes brutes) est satisfait.
+
+Le profilage initial en PySpark révèle plusieurs anomalies classiques de journaux ERP : 34\,335 doublons exacts, 243\,007 lignes sans identifiant client (22,8\,\%, inutilisables pour un suivi individuel), 19\,494 lignes d'annulations identifiées par le préfixe \texttt{C} sur le numéro de facture, 22\,950 quantités négatives ou nulles, 6\,207 prix unitaires négatifs ou nuls, ainsi que des codes techniques ne correspondant pas à des produits vendus (\texttt{POST}, \texttt{DOT}, \texttt{M}, \texttt{D}, \texttt{BANK CHARGES}, \texttt{PADS}, \texttt{ADJUST}, \texttt{AMAZONFEE}, \texttt{TEST001}, \texttt{TEST002}, \texttt{CRUK}).
+
+\subsection{Nettoyage PySpark et stockage en Parquet}
+
+Le module \texttt{clients\_segmentation/dataset.py} applique un nettoyage séquentiel intégralement exécuté en PySpark, sans recourir à \texttt{pandas}. Plutôt que d'écarter définitivement les factures annulées, nous les extrayons dans une seconde table Parquet dédiée (\texttt{cancellations\_clean.parquet}) après dédoublonnage, filtrage des clients connus, sélection des quantités strictement négatives avec prix positif et exclusion des codes non-produits. Ce choix préserve le signal de retours et de litiges sans polluer le calcul du chiffre d'affaires positif. Le tableau~\ref{tab:cleaning} résume les volumes conservés à chaque étape.
+
+\begin{table}[H]
+\centering
+\caption{Étapes de nettoyage PySpark sur \emph{Online Retail II}.}
+\label{tab:cleaning}
+\begin{tabular}{lr}
+\toprule
+Étape de filtrage & Lignes conservées \\
+\midrule
+Données brutes (\texttt{online\_retail\_II.csv}) & 1\,067\,371 \\
+Suppression des doublons exacts & 1\,033\,036 \\
+Suppression des identifiants clients manquants & 797\,885 \\
+Suppression des factures annulées (préfixe \texttt{C}) & 779\,495 \\
+Filtrage $\texttt{quantity} > 0$ et $\texttt{unit\_price} > 0$ & 779\,425 \\
+Exclusion des codes non-produits (\texttt{transactions\_clean.parquet}) & \textbf{776\,830} \\
+\midrule
+Annulations nettoyées extraites (\texttt{cancellations\_clean.parquet}) & \textbf{17\,592} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Les données nettoyées sont écrites au format colonnaire Parquet, ce qui réduit les temps de lecture et de filtrage lors de la construction des fenêtres temporelles.
+
+\subsection{Constats exploratoires}
+
+L'exploration des 776\,830 lignes d'achat valides montre qu'elles se regroupent en \textbf{36\,603 factures distinctes} (soit environ 21 lignes produits par commande en moyenne, un ordre de grandeur typique d'un grossiste) passées par \textbf{5\,853 clients uniques}, pour un chiffre d'affaires cumulé d'environ 17,1\,M\pounds{}. Près de 90\,\% des lignes proviennent du Royaume-Uni. Les distributions de dépenses et de fréquences sont fortement asymétriques à droite (figure~\ref{fig:rfm_dist}) : la dépense médiane par client s'élève à 856\,\pounds{} contre une moyenne de 2\,918\,\pounds{} et un maximum de 580\,987\,\pounds{} (présence de grossistes à très gros volumes). La fréquence médiane est de 3 factures (maximum 375), et environ 25\,\% des clients n'apparaissent que sur une seule facture. Cette asymétrie justifie l'usage de transformations logarithmiques (\texttt{log1p}) avant le clustering euclidien et motive l'évaluation de modèles à base d'arbres en classification.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/distributions_rfm.png}
+\caption{Distributions exploratoires des indicateurs RFM sur la base nettoyée, illustrant la forte asymétrie des montants et des fréquences.}
+\label{fig:rfm_dist}
+\end{figure}
+
+\subsection{Protocole temporel glissant et construction des variables}
+
+Un découpage aléatoire par client sur une seule date de coupure laisserait peu d'observations d'entraînement (environ 4\,300 clients actifs sur un an) et n'évaluerait pas la généralisation vers le futur. À l'inverse, une validation temporelle stricte par fenêtres glissantes (\texttt{clients\_segmentation/features.py}) augmente le volume d'apprentissage tout en interdisant toute fuite de données.
+
+Pour chaque date de coupure $T$, les variables explicatives sont agrégées exclusivement sur l'historique fixe $[T - 365\text{ j},\, T[$ et la cible binaire vérifie l'absence d'achat sur l'horizon $[T,\, T + 90\text{ j}[$. L'utilisation d'une fenêtre historique constante de 365 jours garantit que la fréquence et le montant cumulé restent comparables d'une coupure à l'autre. Nous retenons quatre dates d'entraînement espacées de 60 jours dont l'horizon de 90 jours se termine intégralement avant la date de test du 10 septembre 2011 (tableau~\ref{tab:snapshots}). Le jeu de test couvre ainsi les 90 derniers jours disponibles (du 10 septembre au 9 décembre 2011) sans aucun chevauchement de cible avec l'entraînement.
+
+\begin{table}[H]
+\centering
+\caption{Découpage temporel en fenêtres glissantes (historique 365 jours, horizon 90 jours).}
+\label{tab:snapshots}
+\begin{tabular}{llrr}
+\toprule
+Jeu & Date de coupure $T$ & Clients actifs & Taux de churn \\
+\midrule
+Train & 2010-12-01 & 4\,240 & 66,8\,\% \\
+Train & 2011-01-30 & 4\,221 & 65,1\,\% \\
+Train & 2011-03-31 & 4\,319 & 62,2\,\% \\
+Train & 2011-05-30 & 4\,323 & 63,3\,\% \\
+\midrule
+\textbf{Total Train} & \textbf{4 snapshots} & \textbf{17\,103} & \textbf{64,3\,\%} \\
+\textbf{Test (futur)} & \textbf{2011-09-10} & \textbf{4\,306} & \textbf{49,3\,\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Ce tableau révèle immédiatement un phénomène structurel : le taux de churn moyen sur les quatre périodes d'entraînement est de 64,3\,\%, alors qu'il chute à 49,3\,\% sur la fenêtre de test. Cette baisse de 15 points reflète la saisonnalité de fin d'année d'un grossiste en articles cadeaux, où une proportion plus élevée de clients réapparaît avant Noël. Ce point sera central dans l'analyse de calibration (section~\ref{sec:calibration}).
+
+Au total, \textbf{23 variables explicatives} sont construites en PySpark à partir des achats et annulations antérieurs à $T$ :
+\begin{itemize}
+  \item \textbf{RFM et ancienneté (6) :} délai depuis la dernière commande (\texttt{recency\_days}), nombre de factures distinctes (\texttt{frequency}), dépense cumulée (\texttt{monetary}), panier moyen par facture (\texttt{avg\_basket\_value}), ancienneté dans la fenêtre depuis le premier achat (\texttt{tenure\_days}) et indicateur d'acheteur à commande unique (\texttt{is\_single\_order}).
+  \item \textbf{Dynamique et régularité (8) :} cadence mensuelle de commande (\texttt{orders\_per\_30d}), délai moyen entre deux factures consécutives (\texttt{avg\_days\_between\_orders}, imputé à 365 jours pour les acheteurs uniques) et son écart-type (\texttt{std\_days\_between\_orders}), ratio de retard relatif par rapport au rythme habituel (\texttt{overdue\_ratio}, soit la récence divisée par le délai moyen), activité récente sur les 90 derniers jours (\texttt{frequency\_last\_90d}, \texttt{monetary\_last\_90d}), évolution des dépenses des 90 derniers jours par rapport aux 90 jours précédents (\texttt{monetary\_ratio\_90d\_vs\_prior}) et nombre de mois calendaires distincts avec au moins un achat (\texttt{n\_active\_months}).
+  \item \textbf{Panier, produits et habitudes (6) :} variété du catalogue acheté (\texttt{n\_unique\_products}), volume total d'unités commandées (\texttt{total\_quantity}), nombre moyen d'unités par facture (\texttt{avg\_items\_per\_order}), prix unitaire moyen des articles (\texttt{avg\_unit\_price}), proportion de commandes passées le week-end (\texttt{weekend\_order\_ratio}) et localisation britannique (\texttt{is\_uk}).
+  \item \textbf{Annulations et retours (3) :} nombre de factures annulées (\texttt{n\_cancellations}), montant cumulé retourné (\texttt{returned\_amount}) et taux d'annulation (\texttt{cancellation\_rate}, part des factures annulées sur le total des factures du client).
+\end{itemize}
+
+Des tests unitaires automatisés sous \texttt{pytest} (\texttt{tests/test\_data.py}) vérifient les règles de nettoyage et contrôlent explicitement qu'aucune transaction survenue à partir de $T$ ne contamine les variables d'entrée.
+
+\section{Méthodes d'apprentissage automatique et paramétrage}
+
+L'ensemble des traitements, transformations et entraînements est orchestré dans \nolinkurl{clients_segmentation/modeling/train.py} avec Spark MLlib uniquement (aucun appel à \texttt{scikit-learn}). Tous les prétraitements (\texttt{StandardScaler}, quantiles RFM, modèles de clustering) sont estimés uniquement sur le jeu d'entraînement (\texttt{fit} sur 17\,103 lignes), puis appliqués tels quels sans réestimation (\texttt{transform}) au jeu de test (4\,306 lignes).
+
+\subsection{Étape 1 : segmentation non supervisée}
+
+Six variables comportementales sont retenues pour la segmentation : \texttt{recency\_days}, \texttt{frequency}, \texttt{monetary}, \texttt{avg\_basket\_value}, \texttt{n\_unique\_products} et \texttt{cancellation\_rate}. Après transformation \texttt{log1p} destinée à compresser les valeurs extrêmes, un \texttt{Pipeline} assemble et standardise les variables (moyenne nulle, écart-type unitaire). Trois approches sont comparées sur le même espace standardisé :
+
+\begin{itemize}
+  \item \textbf{Baseline RFM par quantiles ($k=4$) :} calcul des quartiles d'entraînement sur la récence, la fréquence et le montant, attribution de scores de 1 à 4, puis regroupement de la somme (3 à 12) en quatre segments fixes (\emph{Champions}, \emph{Loyal}, \emph{At-Risk}, \emph{Dormant}).
+  \item \textbf{\texttt{KMeans} :} partitionnement dur par distance euclidienne évalué pour $k \in \{3, 4, 5, 6\}$ (\texttt{maxIter=50}, graine 42), accompagné d'une vérification de stabilité sur trois graines (42, 7, 123) pour le $k$ retenu.
+  \item \textbf{\texttt{GaussianMixture} (GMM) :} modèle probabiliste à mélanges gaussiens évalué pour $k \in \{3, 4, 5, 6\}$ (\texttt{maxIter=50}, graine 42), offrant des probabilités d'appartenance souples (\texttt{gmm\_prob\_0} à \texttt{gmm\_prob\_k-1}) et une log-vraisemblance.
+\end{itemize}
+
+\subsection{Étape 2 : prédiction du churn à 90 jours}
+
+Pour la classification binaire, deux baselines simples servent de points de repère : \textbf{\nolinkurl{Baseline_Majority}}, qui prédit systématiquement la classe majoritaire d'entraînement ($\text{churn}=1$), et \textbf{\nolinkurl{Baseline_Recency90d}}, une heuristique métier classant en churn tout client n'ayant pas commandé depuis plus de 90 jours (avec score continu proportionnel à la récence).
+
+Trois familles d'algorithmes Spark MLlib sont ensuite entraînées au sein de \texttt{Pipeline} complets avec réglage d'hyperparamètres par \texttt{CrossValidator} à 3 plis (\texttt{seed=42}) optimisant la ROC-AUC :
+
+\begin{itemize}
+  \item \textbf{\texttt{LogisticRegression} :} précédée d'un \texttt{StandardScaler}; grille sur \texttt{regParam} $\in \{0{,}01,\, 0{,}1,\, 0{,}5\}$ et \texttt{elasticNetParam} $\in \{0{,}0,\, 0{,}5\}$ (\texttt{maxIter=100}). Modèle linéaire interprétable servant de référence paramétrique.
+  \item \textbf{\texttt{RandomForestClassifier} :} forêt aléatoire capturant les interactions non linéaires sans normalisation; grille sur \texttt{numTrees} $\in \{50, 100\}$ et \texttt{maxDepth} $\in \{5, 8\}$.
+  \item \textbf{\texttt{GBTClassifier} :} arbres boostés par gradient; grille sur \texttt{maxIter} $\in \{30, 50\}$, \texttt{maxDepth} $\in \{3, 5\}$ et \texttt{stepSize} $= 0{,}1$.
+\end{itemize}
+
+Pour tester l'hypothèse \textbf{H3}, nous entraînons également deux variantes d'ablation (\nolinkurl{LogisticRegression+Clusters} et \nolinkurl{GBTClassifier+Clusters}) ajoutant aux 23 variables de base l'encodage \texttt{OneHotEncoder} du cluster \texttt{KMeans} et les probabilités souples du modèle \texttt{GMM}. Les meilleurs hyperparamètres sélectionnés par validation croisée figurent dans le tableau~\ref{tab:hparams}.
+
+\begin{table}[H]
+\centering
+\caption{Hyperparamètres retenus par \texttt{CrossValidator} (3 plis, critère ROC-AUC).}
+\label{tab:hparams}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ll}
+\toprule
+Modèle & Hyperparamètres retenus \\
+\midrule
+\texttt{LogisticRegression} (base et \texttt{+Clusters}) & \texttt{regParam=0.01}, \texttt{elasticNetParam=0.0} (L2), \texttt{maxIter=100} \\
+\texttt{RandomForestClassifier} & \texttt{numTrees=100}, \texttt{maxDepth=8} \\
+\texttt{GBTClassifier} (base et \texttt{+Clusters}) & \texttt{maxIter=50}, \texttt{maxDepth=3}, \texttt{stepSize=0.1} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Résultats expérimentaux et analyse comparative}
+
+\subsection{Résultats de la segmentation (Étape 1)}
+
+Le tableau~\ref{tab:clustering} et la figure~\ref{fig:clustering} comparent les trois approches de segmentation. L'hypothèse \textbf{H1} est confirmée sur le critère de silhouette : \texttt{KMeans} atteint 0,4539 en test pour $k=3$ (et 0,3887 pour $k=4$), soit près de quatre fois le score de la baseline RFM par quantiles (0,1207). L'indice de silhouette est cohérent entre l'entraînement et le test, ce qui indique que la géométrie des segments reste stable dans le temps.
+
+\begin{table}[H]
+\centering
+\caption{Comparaison des méthodes de segmentation (fit sur train, évaluation sur train et test).}
+\label{tab:clustering}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+Méthode & $k$ & Silhouette (train) & Silhouette (test) & Inertie / LogLik & Temps (s) \\
+\midrule
+Baseline RFM quantiles & 4 & 0,1284 & 0,1207 & -- & 1,67 \\
+\textbf{\texttt{KMeans} (retenu)} & \textbf{3} & \textbf{0,4490} & \textbf{0,4539} & 56\,498 & 2,11 \\
+\texttt{KMeans} & 4 & 0,3936 & 0,3887 & 47\,401 & 1,37 \\
+\texttt{KMeans} & 5 & 0,3522 & 0,3625 & 43\,037 & 2,12 \\
+\texttt{KMeans} & 6 & 0,3643 & 0,3749 & 39\,424 & 1,81 \\
+\midrule
+\texttt{GaussianMixture} & 3 & 0,2955 & 0,3018 & +12\,108 & 2,75 \\
+\textbf{\texttt{GaussianMixture} (retenu)} & \textbf{4} & \textbf{0,3319} & \textbf{0,3420} & $-$27\,726 & 1,72 \\
+\texttt{GaussianMixture} & 5 & 0,1533 & 0,1571 & +344 & 1,86 \\
+\texttt{GaussianMixture} & 6 & 0,2613 & 0,2676 & +15\,899 & 1,83 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Deux observations nuancent toutefois ce résultat. Premièrement, le test de stabilité multi-graines sur \texttt{KMeans} ($k=3$) donne des silhouettes de 0,4490 (graines 42 et 123) contre 0,3488 (graine 7), soit une moyenne de 0,4156 et un écart-type de 0,0472 : l'algorithme reste sensible à l'initialisation et un tirage unique peut tomber dans un minimum local sous-optimal. Deuxièmement, \texttt{GaussianMixture} illustre la tension entre critères géométriques et probabilistes : $k=4$ maximise la silhouette (0,3420) mais présente une log-vraisemblance négative ($-27\,726$), tandis que $k=6$ atteint la meilleure log-vraisemblance ($+15\,899$) pour une silhouette plus faible (0,2676). La silhouette reposant sur des distances euclidiennes sphériques, elle favorise mécaniquement \texttt{KMeans} par rapport aux composantes elliptiques de \texttt{GMM}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/clustering_selection.png}
+\caption{Évolution de la silhouette (gauche) pour la baseline RFM, \texttt{KMeans} et \texttt{GMM}, et méthode du coude sur l'inertie \texttt{KMeans} (droite).}
+\label{fig:clustering}
+\end{figure}
+
+L'examen des trois clusters \texttt{KMeans} projetés sur le jeu de test (tableau~\ref{tab:segments}) montre une séparation métier nette :
+\begin{itemize}
+  \item \textbf{Cluster 0 (Actifs et VIP, 1\,311 clients) :} achats récents (46,3 jours), haute fréquence (9,2 commandes), dépense moyenne de 4\,896\,\pounds{}. Ce segment génère 78,7\,\% du chiffre d'affaires test (6,42\,M\pounds{}) avec le taux de churn le plus faible (20,9\,\%).
+  \item \textbf{Cluster 1 (Dormants et occasionnels, 2\,227 clients) :} récence élevée (193,1 jours), 1,7 commande en moyenne, panier cumulé modeste (428\,\pounds{}), quasi aucune annulation (0,2\,\%) et taux de churn le plus élevé (65,0\,\%).
+  \item \textbf{Cluster 2 (Clients à fort taux d'annulation, 768 clients) :} profil intermédiaire en récence (166,9 jours) et dépense (1\,019\,\pounds{}), mais caractérisé par un taux moyen d'annulation de \textbf{38,9\,\%} et un churn de 52,2\,\%. L'intégration de \texttt{cancellation\_rate} a directement isolé cette sous-population instable.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Profil des segments \texttt{KMeans} ($k=3$) sur le jeu de test et croisement avec le churn prédit par \texttt{RandomForest}.}
+\label{tab:segments}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+Segment & Clients & Réc. (j) & Fréq. & Montant (\pounds{}) & Annul. & Churn réel & CA à risque \\
+\midrule
+Cluster 0 (VIP / Actifs) & 1\,311 & 46,3 & 9,2 & 4\,896 & 12,0\,\% & 20,9\,\% & 1\,303\,k\pounds{} \\
+Cluster 1 (Dormants) & 2\,227 & 193,1 & 1,7 & 428 & 0,2\,\% & 65,0\,\% & 739\,k\pounds{} \\
+Cluster 2 (Forte annul.) & 768 & 166,9 & 2,5 & 1\,019 & 38,9\,\% & 52,2\,\% & 542\,k\pounds{} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Performances de prédiction du churn (Étape 2)}
+
+Le tableau~\ref{tab:churn_comp} rassemble les performances mesurées sur le même jeu de test (4\,306 clients, seuil par défaut 0,50) ainsi que les temps totaux d'entraînement incluant la validation croisée. Les courbes ROC et la comparaison synthétique sont présentées aux figures~\ref{fig:roc} et \ref{fig:comp}.
+
+\begin{table}[H]
+\centering
+\caption{Comparaison des modèles de prédiction du churn à 90 jours sur le jeu de test (\texttt{2011-09-10}, seuil 0,50). Le F1 indiqué correspond au F1 pondéré de \texttt{MulticlassClassificationEvaluator}.}
+\label{tab:churn_comp}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+Modèle & ROC-AUC & PR-AUC & F1 pond. & Rappel & Précision & Accuracy & Temps (s) \\
+\midrule
+\texttt{Baseline\_Majority} & 0,5000 & 0,4928 & 0,3254 & 1,0000 & 0,4928 & 0,4928 & 0,01 \\
+\texttt{Baseline\_Recency90d} & 0,7071 & 0,6598 & 0,6596 & 0,7220 & 0,6375 & 0,6607 & 0,02 \\
+\texttt{LogisticRegression} & 0,7636 & 0,7011 & 0,6276 & 0,9397 & 0,5958 & 0,6561 & 23,35 \\
+\textbf{\texttt{RandomForest} (retenu)} & \textbf{0,7713} & \textbf{0,7270} & 0,6374 & 0,9373 & 0,6016 & 0,6633 & \textbf{26,41} \\
+\texttt{GBTClassifier} & 0,7676 & 0,7159 & 0,6484 & 0,9194 & 0,6089 & 0,6693 & 68,85 \\
+\midrule
+\texttt{LogisticRegression+Clusters} & 0,7627 & 0,6998 & 0,6318 & 0,9383 & 0,5983 & 0,6591 & 23,46 \\
+\texttt{GBTClassifier+Clusters} & 0,7669 & 0,7145 & 0,6480 & 0,9156 & 0,6087 & 0,6684 & 66,37 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Tous les modèles MLlib dépassent nettement les deux baselines sur les critères indépendants du seuil : par rapport à \texttt{Baseline\_Recency90d} (AUC 0,7071), le gain atteint +0,0565 pour \texttt{LogisticRegression}, +0,0605 pour \texttt{GBTClassifier} et \textbf{+0,0642 pour \texttt{RandomForestClassifier}} (AUC 0,7713, PR-AUC 0,7270). Ce niveau de performance est cohérent avec un problème de churn non contractuel fondé uniquement sur des journaux de facturation, sans données de navigation ni attributs sociodémographiques.
+
+\textbf{Choix du meilleur modèle :} \texttt{RandomForestClassifier} est retenu comme modèle final. Il obtient simultanément la meilleure ROC-AUC (0,7713) et la meilleure PR-AUC (0,7270), tout en s'entraînant 2,6 fois plus vite que \texttt{GBTClassifier} (26,4\,s contre 68,9\,s) grâce à la parallélisation naturelle des arbres dans Spark. \texttt{LogisticRegression} reste compétitive en temps (23,3\,s) et en interprétabilité, mais cède 0,0077 point d'AUC et 0,0259 point de PR-AUC face aux interactions non linéaires capturées par la forêt aléatoire.
+
+\textbf{Confrontation de H3 (ablation clusters) :} contrairement à notre hypothèse initiale, l'ajout des variables de clusters ne procure aucun gain de discrimination (\texttt{LogisticRegression} passe de 0,7636 à 0,7627 d'AUC; \texttt{GBTClassifier} passe de 0,7676 à 0,7669). Ce résultat négatif est instructif : les clusters étant construits à partir de sous-ensembles de variables déjà fournies aux classifieurs, ils n'apportent pas d'information orthogonale nouvelle et introduisent une légère redondance. L'apport de la segmentation se situe donc en aval, pour interpréter les erreurs et hiérarchiser le chiffre d'affaires exposé.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{figures/roc_curves.png}
+\caption{Courbes ROC comparées sur le jeu de test (\texttt{2011-09-10}).}
+\label{fig:roc}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/model_comparison.png}
+\caption{Comparaison des performances au seuil 0,50 (gauche) et des temps d'entraînement validation croisée incluse (droite).}
+\label{fig:comp}
+\end{figure}
+
+\subsection{Variables importantes}
+
+L'analyse des importances de variables (\texttt{reports/feature\_importances.csv}, figure~\ref{fig:fi}) fait apparaître un consensus fort entre les trois familles de modèles : \textbf{\texttt{n\_active\_months}} (nombre de mois distincts avec achat sur l'année) est la première variable explicative dans \texttt{RandomForest} (0,214), \texttt{GBTClassifier} (0,259) et \texttt{LogisticRegression} (coefficient standardisé $-0{,}578$). Un client régulier sur plusieurs mois est bien moins exposé au churn qu'un acheteur ponctuel ayant dépensé le même montant sur une seule période.
+
+Dans \texttt{RandomForest}, \texttt{n\_active\_months} est suivie par \texttt{frequency} (0,151), \texttt{monetary} (0,108), \texttt{std\_days\_between\_orders} (0,076) et \texttt{total\_quantity} (0,075). Concernant l'hypothèse \textbf{H2}, les signaux d'annulation et de retard relatif jouent un rôle réel mais secondaire par rapport à la régularité : en régression logistique, \texttt{returned\_amount} (+0,162) et \texttt{overdue\_ratio} (+0,103) occupent respectivement les 5\textsuperscript{e} et 8\textsuperscript{e} rangs (signes positifs conformes à l'intuition métier : plus les retours et le retard sont élevés, plus le risque de churn augmente). Dans \texttt{GBTClassifier}, \texttt{overdue\_ratio} atteint le 8\textsuperscript{e} rang (0,041), mais son ajout global n'a modifié l'AUC de \texttt{RandomForest} qu'à la marge (0,7714 avant ajout contre 0,7713 après), confirmant que le plafond informationnel des seules transactions est proche.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/feature_importances.png}
+\caption{Top 15 des variables les plus importantes pour le modèle retenu (\texttt{RandomForestClassifier}).}
+\label{fig:fi}
+\end{figure}
+
+\subsection{Analyse des erreurs, calibration et effet saisonnier}
+\label{sec:calibration}
+
+Un examen attentif du tableau~\ref{tab:churn_comp} révèle une anomalie apparente : au seuil par défaut de 0,50, tous les modèles MLlib affichent un rappel très élevé (91,9\,\% à 94,0\,\%) mais une précision modérée (59,6\,\% à 60,9\,\%), si bien que l'heuristique \texttt{Baseline\_Recency90d} obtient un F1 pondéré supérieur (0,6596 contre 0,6374 pour \texttt{RandomForest}).
+
+L'analyse de calibration (figure~\ref{fig:cal}) explique directement ce comportement et valide l'hypothèse \textbf{H4}. La courbe de fiabilité de \texttt{RandomForest} (score de Brier de 0,2215) se situe systématiquement sous la diagonale : la probabilité prédite surestime le churn réel de 12 à 20 points dans chaque segment (par exemple 36,2\,\% prédit contre 20,9\,\% réel dans le Cluster 0, et 80,7\,\% contre 65,0\,\% dans le Cluster 1). Entraîné sur des périodes où 64,3\,\% des clients ne rachètent pas, le modèle classe 76,8\,\% du jeu de test T4 comme churners au seuil 0,50, générant 1\,317 faux positifs contre seulement 133 faux négatifs.
+
+En appliquant un ajustement de seuil sans fuite calé sur la probabilité a priori d'entraînement ($t = \pi_{\text{train}} = 0{,}6432$), ce qui revient à décider selon le rapport de vraisemblance sous décalage de prévalence \cite{saerens2002adjusting}, l'équilibre entre précision et rappel s'améliore nettement (tableau~\ref{tab:thresholds}) : l'accuracy progresse de 66,33\,\% à \textbf{69,88\,\%} (+3,55 points, dépassant nettement \texttt{Baseline\_Recency90d} à 66,07\,\%), la précision passe à 64,84\,\% pour un rappel maintenu à 84,92\,\%, et \textbf{340 faux positifs} sont évités.
+
+\begin{table}[H]
+\centering
+\caption{Impact du seuil de décision sur \texttt{RandomForestClassifier} (jeu de test, 4\,306 clients).}
+\label{tab:thresholds}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+Stratégie de seuil & Seuil & Accuracy & Précision & Rappel & F1 binaire & FP & FN \\
+\midrule
+Seuil par défaut & 0,5000 & 66,33\,\% & 60,16\,\% & 93,73\,\% & 0,7329 & 1\,317 & 133 \\
+\textbf{Seuil ajusté au prior train} & \textbf{0,6432} & \textbf{69,88\,\%} & \textbf{64,84\,\%} & \textbf{84,92\,\%} & \textbf{0,7354} & \textbf{977} & \textbf{320} \\
+Optimum F1 (référence a posteriori) & 0,5600 & 68,00\,\% & 61,98\,\% & 90,72\,\% & 0,7364 & 1\,181 & 197 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/threshold_calibration.png}
+\caption{Sensibilité des métriques au seuil de probabilité (gauche) et courbe de calibration diagnostiquant le décalage saisonnier T4 (droite).}
+\label{fig:cal}
+\end{figure}
+
+Enfin, le croisement des prédictions avec la segmentation \texttt{KMeans} (figure~\ref{fig:seg_churn}) éclaire la répartition des erreurs et l'intérêt opérationnel de l'approche mixte. Dans le Cluster 0 (VIP), les faux négatifs sont proportionnellement plus nombreux (121 sur 133 au total au seuil 0,50) car le modèle peine à anticiper le départ soudain d'un client historiquement très fidèle. Sur le plan financier, bien que le Cluster 0 n'affiche que 20,9\,\% de churn réel, il concentre \textbf{1,30\,M\pounds{} de chiffre d'affaires attendu à risque} ($\sum P(\text{churn}) \times \text{montant}$), contre 739\,k\pounds{} pour les dormants (Cluster 1) et 542\,k\pounds{} pour les clients à fortes annulations (Cluster 2). Une campagne de rétention ciblée gagne donc à prioriser les comptes à risque du Cluster 0 et du Cluster 2 plutôt que la masse des dormants du Cluster 1.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/segment_churn_analysis.png}
+\caption{Comparaison entre churn réel et probabilité prédite par segment \texttt{KMeans} (gauche) et chiffre d'affaires attendu à risque (droite).}
+\label{fig:seg_churn}
+\end{figure}
+
+\section{Conclusions, limites et pistes d'amélioration}
+
+Ce travail montre qu'une architecture PySpark et Spark MLlib structurée en \texttt{Pipeline} permet de traiter plus d'un million de transactions brutes, de construire un jeu de données temporel sans fuite et de combiner segmentation client et prédiction de churn de manière reproductible. Sur le jeu de test futur, \texttt{KMeans} ($k=3$) surclasse nettement les règles RFM classiques en silhouette (0,4539 contre 0,1207), et \texttt{RandomForestClassifier} offre le meilleur compromis entre discrimination (ROC-AUC 0,7713, PR-AUC 0,7270) et coût de calcul (26,4\,s). Surtout, l'analyse conjointe prouve que la valeur de la segmentation ne tient pas à un gain d'AUC en entrée du classifieur, mais à sa capacité à orienter l'allocation budgétaire vers les segments à fort enjeu financier.
+
+Plusieurs limites méthodologiques doivent être soulignées ouvertement :
+\begin{itemize}
+  \item \textbf{Absence d'historique T4 dans l'entraînement :} la fenêtre de deux ans ne permet pas d'inclure une coupure de septembre 2010 disposant de 365 jours complets d'historique. Le modèle n'observe donc jamais la dynamique spécifique de Noël pendant son apprentissage, d'où la sur-estimation des probabilités sur le test.
+  \item \textbf{Validation croisée non groupée par client :} le \texttt{CrossValidator} standard de Spark MLlib répartit aléatoirement les 17\,103 snapshots d'entraînement entre les 3 plis; un même client peut ainsi apparaître dans deux plis à des dates différentes. Si l'évaluation finale sur le jeu de test futur reste exempte de fuite, la sélection d'hyperparamètres pourrait être rendue plus stricte par une validation croisée groupée par identifiant client ou temporelle.
+  \item \textbf{Taille et couverture des données :} le nombre de clients uniques reste modeste (5\,853), 90\,\% des lignes concernent le Royaume-Uni et aucune donnée comportementale hors facturation (visites site, ouvertures d'e-mails, service client) n'est disponible, ce qui borne mécaniquement l'AUC autour de 0,77.
+  \item \textbf{Exécution en mode local :} bien que le code soit portable sur un cluster distribué via \texttt{SPARK\_MASTER}, les temps d'exécution relevés l'ont été en mode \texttt{local[*]} avec 4\,Go de mémoire pilote.
+\end{itemize}
+
+Trois pistes d'amélioration directement reliées à ces limites se dégagent : intégrer une calibration post-hoc des probabilités (régression isotonique ou recalibration saisonnière dès que trois années d'historique sont disponibles), implémenter une validation croisée temporelle glissante dédiée au réglage des hyperparamètres, et enrichir les variables par des informations de catégories produits ou d'interactions marketing si elles devenaient accessibles.
+
+\begin{thebibliography}{9}
+
+\bibitem{chen2012data}
+D.~Chen, S.~L. Sain, and K.~Guo,
+``Data mining for the online retail industry: A case study of RFM model-based customer segmentation using data mining,''
+\emph{Journal of Database Marketing \& Customer Strategy Management}, vol.~19, no.~3, pp.~197--208, 2012.
+
+\bibitem{chen2019dataset}
+D.~Chen,
+``Online Retail II,''
+UCI Machine Learning Repository, 2019.
+DOI: \url{https://doi.org/10.24432/C5CG6D}.
+
+\bibitem{fawcett2006roc}
+T.~Fawcett,
+``An introduction to ROC analysis,''
+\emph{Pattern Recognition Letters}, vol.~27, no.~8, pp.~861--874, 2006.
+
+\bibitem{meng2016mllib}
+X.~Meng \emph{et al.},
+``MLlib: Machine Learning in Apache Spark,''
+\emph{Journal of Machine Learning Research}, vol.~17, no.~34, pp.~1--7, 2016.
+
+\bibitem{rousseeuw1987silhouettes}
+P.~J. Rousseeuw,
+``Silhouettes: a graphical aid to the interpretation and validation of cluster analysis,''
+\emph{Journal of Computational and Applied Mathematics}, vol.~20, pp.~53--65, 1987.
+
+\bibitem{saerens2002adjusting}
+M.~Saerens, P.~Latinne, and C.~Decaestecker,
+``Adjusting the outputs of a classifier to new a priori probabilities: a simple procedure,''
+\emph{Neural Computation}, vol.~14, no.~1, pp.~21--41, 2002.
+
+\end{thebibliography}
+
+\end{document}

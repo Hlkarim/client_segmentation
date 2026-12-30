@@ -1,0 +1,85 @@
+{
+  "rfm_baseline": {
+    "k": 4,
+    "silhouette_train": 0.1284237916503255,
+    "silhouette_test": 0.12069993873147342,
+    "train_time_s": 1.673
+  },
+  "kmeans": [
+    {
+      "k": 3,
+      "silhouette_train": 0.449,
+      "silhouette_test": 0.4539,
+      "inertia": 56498.09,
+      "train_time_s": 2.106
+    },
+    {
+      "k": 4,
+      "silhouette_train": 0.3936,
+      "silhouette_test": 0.3887,
+      "inertia": 47400.61,
+      "train_time_s": 1.366
+    },
+    {
+      "k": 5,
+      "silhouette_train": 0.3522,
+      "silhouette_test": 0.3625,
+      "inertia": 43036.72,
+      "train_time_s": 2.115
+    },
+    {
+      "k": 6,
+      "silhouette_train": 0.3643,
+      "silhouette_test": 0.3749,
+      "inertia": 39424.33,
+      "train_time_s": 1.81
+    }
+  ],
+  "kmeans_stability": {
+    "best_k": 3,
+    "seeds": [
+      42,
+      7,
+      123
+    ],
+    "silhouettes": [
+      0.449,
+      0.3488,
+      0.449
+    ],
+    "mean": 0.4156,
+    "std": 0.0472
+  },
+  "gaussian_mixture": [
+    {
+      "k": 3,
+      "silhouette_train": 0.2955,
+      "silhouette_test": 0.3018,
+      "log_likelihood": 12108.29,
+      "train_time_s": 2.753
+    },
+    {
+      "k": 4,
+      "silhouette_train": 0.3319,
+      "silhouette_test": 0.342,
+      "log_likelihood": -27725.52,
+      "train_time_s": 1.718
+    },
+    {
+      "k": 5,
+      "silhouette_train": 0.1533,
+      "silhouette_test": 0.1571,
+      "log_likelihood": 344.26,
+      "train_time_s": 1.857
+    },
+    {
+      "k": 6,
+      "silhouette_train": 0.2613,
+      "silhouette_test": 0.2676,
+      "log_likelihood": 15898.59,
+      "train_time_s": 1.832
+    }
+  ],
+  "best_kmeans_k": 3,
+  "best_gmm_k": 4
+}

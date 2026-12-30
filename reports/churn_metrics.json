@@ -1,0 +1,145 @@
+{
+  "best_model": {
+    "best_model_name": "RandomForest",
+    "best_roc_auc": 0.7713,
+    "uses_cluster_features": false,
+    "cluster_feature_cols": [
+      "kmeans_cluster",
+      "gmm_prob_0",
+      "gmm_prob_1",
+      "gmm_prob_2",
+      "gmm_prob_3"
+    ]
+  },
+  "models": [
+    {
+      "model": "Baseline_Majority",
+      "roc_auc": 0.5,
+      "pr_auc": 0.4928,
+      "f1": 0.3254,
+      "recall": 1.0,
+      "precision": 0.4928,
+      "accuracy": 0.4928,
+      "train_time_s": 0.008,
+      "tp": 2122,
+      "fp": 2184,
+      "tn": 0,
+      "fn": 0,
+      "best_params": {
+        "majority_label": 1.0,
+        "train_churn_rate": 0.6432
+      }
+    },
+    {
+      "model": "Baseline_Recency90d",
+      "roc_auc": 0.7071,
+      "pr_auc": 0.6598,
+      "f1": 0.6596,
+      "recall": 0.722,
+      "precision": 0.6375,
+      "accuracy": 0.6607,
+      "train_time_s": 0.022,
+      "tp": 1532,
+      "fp": 871,
+      "tn": 1313,
+      "fn": 590,
+      "best_params": {
+        "threshold_days": 90
+      }
+    },
+    {
+      "model": "LogisticRegression",
+      "roc_auc": 0.7636,
+      "pr_auc": 0.7011,
+      "f1": 0.6276,
+      "recall": 0.9397,
+      "precision": 0.5958,
+      "accuracy": 0.6561,
+      "train_time_s": 23.349,
+      "tp": 1994,
+      "fp": 1353,
+      "tn": 831,
+      "fn": 128,
+      "best_params": {
+        "elasticNetParam": 0.0,
+        "maxIter": 100,
+        "regParam": 0.01
+      }
+    },
+    {
+      "model": "RandomForest",
+      "roc_auc": 0.7713,
+      "pr_auc": 0.727,
+      "f1": 0.6374,
+      "recall": 0.9373,
+      "precision": 0.6016,
+      "accuracy": 0.6633,
+      "train_time_s": 26.408,
+      "tp": 1989,
+      "fp": 1317,
+      "tn": 867,
+      "fn": 133,
+      "best_params": {
+        "maxDepth": 8,
+        "numTrees": 100
+      }
+    },
+    {
+      "model": "GBTClassifier",
+      "roc_auc": 0.7676,
+      "pr_auc": 0.7159,
+      "f1": 0.6484,
+      "recall": 0.9194,
+      "precision": 0.6089,
+      "accuracy": 0.6693,
+      "train_time_s": 68.852,
+      "tp": 1951,
+      "fp": 1253,
+      "tn": 931,
+      "fn": 171,
+      "best_params": {
+        "maxDepth": 3,
+        "maxIter": 50,
+        "stepSize": 0.1
+      }
+    },
+    {
+      "model": "LogisticRegression+Clusters",
+      "roc_auc": 0.7627,
+      "pr_auc": 0.6998,
+      "f1": 0.6318,
+      "recall": 0.9383,
+      "precision": 0.5983,
+      "accuracy": 0.6591,
+      "train_time_s": 23.458,
+      "tp": 1991,
+      "fp": 1337,
+      "tn": 847,
+      "fn": 131,
+      "best_params": {
+        "elasticNetParam": 0.0,
+        "maxIter": 100,
+        "regParam": 0.01
+      }
+    },
+    {
+      "model": "GBTClassifier+Clusters",
+      "roc_auc": 0.7669,
+      "pr_auc": 0.7145,
+      "f1": 0.648,
+      "recall": 0.9156,
+      "precision": 0.6087,
+      "accuracy": 0.6684,
+      "train_time_s": 66.374,
+      "tp": 1943,
+      "fp": 1249,
+      "tn": 935,
+      "fn": 179,
+      "best_params": {
+        "maxDepth": 3,
+        "maxIter": 50,
+        "stepSize": 0.1
+      }
+    }
+  ]
+}

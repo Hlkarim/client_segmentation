@@ -1,0 +1,12 @@
+{
+  "best_model_name": "RandomForest",
+  "best_roc_auc": 0.7713,
+  "uses_cluster_features": false,
+  "cluster_feature_cols": [
+    "kmeans_cluster",
+    "gmm_prob_0",
+    "gmm_prob_1",
+    "gmm_prob_2",
+    "gmm_prob_3"
+  ]
+}
